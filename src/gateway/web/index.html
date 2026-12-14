@@ -148,7 +148,7 @@ const byName=(a,b)=>String(a.name||a.host||'').localeCompare(String(b.name||b.ho
 function bridgesOf(d){return cfg.bridges.map((b,i)=>[b,i]).filter(([b])=>(b.kiosks||[]).some(k=>same(k,d)))}
 
 async function loadSlug(){
-  try{const r=await (await fetch('api/relay/info')).json();$('relaySlug').textContent=r.slug||'unknown'}
+  try{const r=await (await fetch('api/relay/info')).json();$('relaySlug').textContent=r.slug}
   catch(e){$('relaySlug').textContent='unknown'}
 }
 async function copySlug(btn){

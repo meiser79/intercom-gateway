@@ -189,11 +189,16 @@ func TestDiscoveryRelayHooks(t *testing.T) {
 // The gateway announces itself with the HA app's slug, and a query for its
 // service reaches the relay so it answers at once.
 func TestGatewayAnnouncement(t *testing.T) {
-	b := gateway.GatewayAnnouncement("g1", "fbee05c1_intercom_gateway", "0.1.6", net.ParseIP("192.168.1.10"), 120)
+	b := gateway.GatewayAnnouncement("g1", "fbee05c1_intercom_gateway", "0.1.6", 62123, net.ParseIP("192.168.1.10"), 120)
 	for _, want := range []string{"_intercom-gw", "slug=fbee05c1_intercom_gateway", "id=g1"} {
 		if !strings.Contains(string(b), want) {
 			t.Fatalf("announcement lacks %q", want)
 		}
+	}
+	// The SRV record names the page's port, which the Supervisor picked.
+	srv := binary.BigEndian.AppendUint16([]byte{0, 0, 0, 0}, 62123)
+	if !strings.Contains(string(b), string(srv)) {
+		t.Fatal("announcement lacks the page's port")
 	}
 	d := gateway.NewDiscovery()
 	asked := 0

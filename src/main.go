@@ -23,11 +23,10 @@ import (
 	"intercom-gateway/src/gateway"
 )
 
-// The HA app's fixed places: the configuration in app_config, the UI on
-// the ingress port, the kiosks' callbacks on 2325 and 2326.
+// The HA app's fixed places: the configuration in app_config, the kiosks'
+// callbacks on 2325 and 2326. The UI's port comes from the Supervisor.
 const (
 	configDir  = "/config"
-	uiAddr     = ":8099"
 	sigPort    = 2325
 	sigTLSPort = 2326
 )
@@ -52,6 +51,27 @@ func selfSigned() (tls.Certificate, error) {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
 }
 
+// appInfo is the app's slug and the UI's port, from the Supervisor. The page
+// must listen on the ingress port it picked, so without its answer the
+// gateway does not start.
+func appInfo() (string, int) {
+	token := os.Getenv("SUPERVISOR_TOKEN")
+	if token == "" {
+		log.Fatalf("supervisor: no SUPERVISOR_TOKEN; the gateway runs only as a Home Assistant app")
+	}
+	for try := 1; ; try++ {
+		slug, port, err := gateway.AppInfo("http://supervisor", token)
+		if err == nil {
+			return slug, port
+		}
+		if try == 10 {
+			log.Fatalf("supervisor: %v", err)
+		}
+		log.Printf("supervisor: %v, asking again", err)
+		time.Sleep(2 * time.Second)
+	}
+}
+
 func main() {
 	logs := &gateway.LogBuffer{}
 	log.SetOutput(io.MultiWriter(os.Stderr, logs))
@@ -62,12 +82,10 @@ func main() {
 		log.Fatalf("config: %v", err)
 	}
 	mgr := gateway.NewManager(store, sigPort, sigTLSPort)
-	if slug := gateway.AppSlug(); slug != "" {
-		mgr.Relay().SetSlug(slug)
-		log.Printf("relay: app slug %s", slug)
-	} else {
-		log.Printf("relay: app slug unknown, Intercom Satellite must be given it by hand")
-	}
+	slug, uiPort := appInfo()
+	mgr.Relay().SetUIPort(uiPort)
+	mgr.Relay().SetSlug(slug)
+	log.Printf("relay: app slug %s", slug)
 	disc := gateway.NewDiscovery()
 	if err := disc.Start(); err != nil {
 		log.Printf("mdns: %v", err)
@@ -101,6 +119,7 @@ func main() {
 		}()
 	}
 
+	uiAddr := ":" + strconv.Itoa(uiPort)
 	srv := &http.Server{Addr: uiAddr, Handler: gateway.IngressOnly(gateway.NewUI(store, mgr, logs)), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		log.Printf("intercom-gateway %s, UI on %s, config in %s", gateway.Version, uiAddr, configDir)

@@ -39,7 +39,7 @@ Only the app and the gateway are new. On the home Wi-Fi the app connects to the 
 
 ## Gateway: tunnel endpoint behind ingress
 
-The gateway gets a WebSocket route `/relay/tunnel` on the ingress port 8099. Each connected intercom has exactly one tunnel, which carries its TCP connections side by side.
+The gateway gets a WebSocket route `/relay/tunnel` on the ingress port, which the Supervisor picks (`ingress_port: 0`) and the gateway reads from `/addons/self/info`. Each connected intercom has exactly one tunnel, which carries its TCP connections side by side.
 
 - **Reachability:** Ingress requests come from `172.30.32.2`, the only client the UI port answers. Not `127.0.0.1`: with host networking that is the HA host, where any process or other app could send ingress's user headers itself. The route sits next to the UI and needs no extra port.
 - **Sign-in in two steps:** Home Assistant checks the HA account. The app then sends a hello message with the intercom's id, its name and an HMAC token over the intercom key, as `IssueToken` already produces. Without a valid token the gateway closes the tunnel, and also when the token names another intercom than the hello, so a token of one's own cannot push another intercom's tunnel out.

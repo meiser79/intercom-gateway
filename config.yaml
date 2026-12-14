@@ -11,7 +11,7 @@ startup: services
 boot: auto
 host_network: true       # SIP/RTP and the kiosks' callbacks need the LAN address
 ingress: true
-ingress_port: 8099
+ingress_port: 0
 panel_icon: mdi:phone-in-talk
 panel_title: Intercom Gateway
 panel_admin: false       # the relay is for every HA user; the settings check for admins themselves

@@ -54,13 +54,14 @@ func IntercomAnnouncement(id, name, version string, port int, tls bool, ip net.I
 
 // GatewayAnnouncement announces the gateway itself, so the app finds the
 // app's slug on the home network and can reach the relay through Home
-// Assistant from outside: PTR, SRV, TXT (id, slug, version) and A.
-func GatewayAnnouncement(id, slug, version string, ip net.IP, ttl uint32) []byte {
+// Assistant from outside: PTR, SRV (the page's port), TXT (id, slug, version)
+// and A.
+func GatewayAnnouncement(id, slug, version string, port int, ip net.IP, ttl uint32) []byte {
 	inst := "intercom-gw-" + id + "." + gatewayService
 	host := "intercom-gw-" + id + ".local"
 	b := []byte{0, 0, 0x84, 0, 0, 0, 0, 4, 0, 0, 0, 0}
 	b = dnsRecord(b, gatewayService, 12, 1, ttl, dnsName(nil, inst))
-	srv := binary.BigEndian.AppendUint16([]byte{0, 0, 0, 0}, 8099)
+	srv := binary.BigEndian.AppendUint16([]byte{0, 0, 0, 0}, uint16(port))
 	b = dnsRecord(b, inst, 33, 0x8001, ttl, dnsName(srv, host))
 	var txt []byte
 	for _, e := range []string{"id=" + id, "slug=" + slug, "version=" + version} {
@@ -79,7 +80,21 @@ func (r *Relay) SetSlug(slug string) {
 	r.mu.Unlock()
 }
 
-// Slug is the HA app's slug, empty when unknown.
+// SetUIPort is the port the page listens on, which the gateway's announcement
+// names.
+func (r *Relay) SetUIPort(port int) {
+	r.mu.Lock()
+	r.uiPort = port
+	r.mu.Unlock()
+}
+
+func (r *Relay) uiPortNow() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.uiPort
+}
+
+// Slug is the HA app's slug.
 func (r *Relay) Slug() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -92,13 +107,12 @@ func (r *Relay) announceGateway() {
 	if r.silent {
 		return
 	}
-	slug := r.Slug()
 	d := r.disc()
-	if slug == "" || d == nil {
+	if d == nil {
 		return
 	}
 	if ip := r.lanIP(); ip != nil {
-		d.Send(GatewayAnnouncement(r.store.Get().GatewayID, slug, Version, ip, relayHostTTL))
+		d.Send(GatewayAnnouncement(r.store.Get().GatewayID, r.Slug(), Version, r.uiPortNow(), ip, relayHostTTL))
 	}
 }
 
@@ -183,9 +197,7 @@ func (r *Relay) Goodbye() {
 	if d == nil || ip == nil {
 		return
 	}
-	if slug := r.Slug(); slug != "" {
-		d.Send(GatewayAnnouncement(r.store.Get().GatewayID, slug, Version, ip, 0))
-	}
+	d.Send(GatewayAnnouncement(r.store.Get().GatewayID, r.Slug(), Version, r.uiPortNow(), ip, 0))
 	for _, k := range r.linesSaid {
 		d.Send(IntercomAnnouncement(k.ID, k.Name, k.Version, k.Port, false, ip, 0))
 	}

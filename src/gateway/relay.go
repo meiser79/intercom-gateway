@@ -145,6 +145,7 @@ type Relay struct {
 	ports     map[string]int // the port each intercom had last
 	used      map[int]bool
 	slug      string        // the HA app's slug in Home Assistant
+	uiPort    int           // the page's port, which the gateway's announcement names
 	selfPorts map[int]bool  // the gateway's own intercom ports, which an intercom answers a call at
 	idle      time.Duration // how long a tunnel may be silent; relayIdle unless a test sets it
 	ask       time.Duration // how long an intercom has to answer a ping; relayAsk unless a test sets it
