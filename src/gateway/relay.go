@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -52,6 +53,11 @@ import (
 // tunnel that breaks is kept for relayResume, and a hello with
 // "resume":"<session>" and "got":{"<stream id>":bytes} takes it over,
 // answered by a welcome with "resumed":true and the gateway's own got.
+//
+// Video waits for the voice: a video socket's data goes into the tunnel only
+// while little is on its way (relayBacklog); the audio and everything else go
+// at once. The tunnel is one TCP connection, so behind video in the network's
+// buffers the voice would come late and choppy.
 
 const (
 	frameOpen   = 1
@@ -92,8 +98,11 @@ const (
 	relayResume = 30 * time.Second
 	// relayAckEvery is after how many bytes of a stream an ack goes out at
 	// the latest; relayAckTick sends one for what came since.
-	relayAckEvery = 64 << 10
+	relayAckEvery = 4 << 10
 	relayAckTick  = time.Second
+	// relayBacklog is how many bytes, sent and not yet acknowledged, the
+	// tunnel may have on its way before a video socket's data waits.
+	relayBacklog = 24 << 10
 	// relayRetain is how many sent bytes not yet acknowledged a tunnel keeps
 	// for resending; a stream that needs more is closed.
 	relayRetain = 8 << 20
@@ -556,6 +565,12 @@ type stream struct {
 	conn   net.Conn
 	closed bool
 
+	// A video or an audio socket, as its request says: a video's data waits
+	// for the voice, an audio's voice is G.722 in the tunnel.
+	video           atomic.Bool
+	conv            atomic.Pointer[audioConv]
+	seenIn, seenOut atomic.Bool // the first bytes each way were looked at
+
 	got     atomic.Uint64 // bytes of the intercom's data that arrived
 	ackSent atomic.Uint64 // what the last ack to the intercom said
 	// Under the tunnel's wmu: the data sent to the intercom and not yet
@@ -775,6 +790,7 @@ func (t *tunnel) data(id uint32, b []byte) {
 		return
 	}
 	if b != nil {
+		s.look(&s.seenIn, b)
 		if n := s.got.Add(uint64(len(b))); n-s.ackSent.Load() >= relayAckEvery {
 			t.ack(id, s)
 		}
@@ -921,6 +937,11 @@ func (t *tunnel) pipe(id uint32, s *stream, c net.Conn) {
 					return
 				}
 				s.pending.Add(-int64(len(b)))
+				if conv := s.conv.Load(); conv != nil {
+					if b = conv.toKioskBytes(b); len(b) == 0 {
+						continue
+					}
+				}
 				if err := writeKiosk(c, b); err != nil {
 					var ne net.Error
 					if errors.As(err, &ne) && ne.Timeout() {
@@ -949,7 +970,18 @@ func (t *tunnel) pipe(id uint32, s *stream, c net.Conn) {
 	for {
 		n, err := c.Read(buf)
 		if n > 0 {
-			if e := t.sendData(id, s, buf[:n]); e != nil {
+			s.look(&s.seenOut, buf[:n])
+			b := buf[:n]
+			if conv := s.conv.Load(); conv != nil {
+				b = conv.fromKioskBytes(b)
+			}
+			if s.video.Load() && !t.waitForVoice(s) {
+				break
+			}
+			if len(b) == 0 {
+				continue
+			}
+			if e := t.sendData(id, s, b); e != nil {
 				if errors.Is(e, errRetain) {
 					log.Printf("relay: intercom %q: stream %d has more unacknowledged data than it may keep, closing it", t.name, id)
 					t.drop(id, s, "too much unacknowledged data")
@@ -963,6 +995,37 @@ func (t *tunnel) pipe(id uint32, s *stream, c net.Conn) {
 		}
 	}
 	t.drop(id, s, "")
+}
+
+// look notes a video or audio socket from the first bytes one way, the
+// request that opens it; an audio socket gets its G.722 coding (relayaudio.go).
+func (s *stream) look(seen *atomic.Bool, b []byte) {
+	if !seen.CompareAndSwap(false, true) {
+		return
+	}
+	if bytes.HasPrefix(b, []byte("GET /api/intercom/video/")) {
+		s.video.Store(true)
+	} else if bytes.HasPrefix(b, []byte(relayAudioPath)) {
+		s.conv.CompareAndSwap(nil, newAudioConv())
+	}
+}
+
+// waitForVoice holds a video socket's data while more than relayBacklog is on
+// its way, so the voice goes first; false when the stream ended meanwhile.
+func (t *tunnel) waitForVoice(s *stream) bool {
+	for {
+		t.wmu.Lock()
+		backlog := t.retained
+		t.wmu.Unlock()
+		if backlog <= relayBacklog {
+			return true
+		}
+		select {
+		case <-s.done:
+			return false
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
 }
 
 // writeKiosk writes in pieces, each with relayStall to go out: a kiosk that
