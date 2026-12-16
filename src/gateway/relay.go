@@ -54,10 +54,11 @@ import (
 // "resume":"<session>" and "got":{"<stream id>":bytes} takes it over,
 // answered by a welcome with "resumed":true and the gateway's own got.
 //
-// Video waits for the voice: a video socket's data goes into the tunnel only
-// while little is on its way (relayBacklog); the audio and everything else go
-// at once. The tunnel is one TCP connection, so behind video in the network's
-// buffers the voice would come late and choppy.
+// Video gives way to the voice: a kiosk's video frame goes into the tunnel
+// only while little is on its way (relayBacklog), else it is dropped
+// (relayvideo.go); the audio and everything else go at once. The tunnel is one
+// TCP connection, so behind video in the network's buffers the voice would
+// come late and choppy.
 
 const (
 	frameOpen   = 1
@@ -101,7 +102,7 @@ const (
 	relayAckEvery = 4 << 10
 	relayAckTick  = time.Second
 	// relayBacklog is how many bytes, sent and not yet acknowledged, the
-	// tunnel may have on its way before a video socket's data waits.
+	// tunnel may have on its way before the kiosk's video frames are dropped.
 	relayBacklog = 24 << 10
 	// relayRetain is how many sent bytes not yet acknowledged a tunnel keeps
 	// for resending; a stream that needs more is closed.
@@ -565,11 +566,14 @@ type stream struct {
 	conn   net.Conn
 	closed bool
 
-	// A video or an audio socket, as its request says: a video's data waits
-	// for the voice, an audio's voice is G.722 in the tunnel.
+	// A video or an audio socket, as its request says: the kiosk's video is
+	// paced by the gateway (relayvideo.go), the voice is G.722 in the tunnel
+	// (relayaudio.go).
 	video           atomic.Bool
+	pacer           atomic.Pointer[videoPacer]
 	conv            atomic.Pointer[audioConv]
 	seenIn, seenOut atomic.Bool // the first bytes each way were looked at
+	kmu             sync.Mutex  // one write to the kiosk at a time
 
 	got     atomic.Uint64 // bytes of the intercom's data that arrived
 	ackSent atomic.Uint64 // what the last ack to the intercom said
@@ -942,7 +946,12 @@ func (t *tunnel) pipe(id uint32, s *stream, c net.Conn) {
 						continue
 					}
 				}
-				if err := writeKiosk(c, b); err != nil {
+				if v := t.pacerFor(s, c); v != nil {
+					if b = v.toKioskBytes(b); len(b) == 0 {
+						continue
+					}
+				}
+				if err := s.writeKiosk(c, b); err != nil {
 					var ne net.Error
 					if errors.As(err, &ne) && ne.Timeout() {
 						t.stalled(id, s)
@@ -975,8 +984,8 @@ func (t *tunnel) pipe(id uint32, s *stream, c net.Conn) {
 			if conv := s.conv.Load(); conv != nil {
 				b = conv.fromKioskBytes(b)
 			}
-			if s.video.Load() && !t.waitForVoice(s) {
-				break
+			if v := t.pacerFor(s, c); v != nil {
+				b = v.fromKioskBytes(b)
 			}
 			if len(b) == 0 {
 				continue
@@ -994,37 +1003,56 @@ func (t *tunnel) pipe(id uint32, s *stream, c net.Conn) {
 			break
 		}
 	}
+	if v := s.pacer.Load(); v != nil {
+		if got, passed, dropped := v.counts(); got > 0 {
+			log.Printf("relay: intercom %q: video from the kiosk: %d frames, %d passed on, %d dropped", t.name, got, passed, dropped)
+		}
+	}
 	t.drop(id, s, "")
 }
 
+// pacerFor is a video socket's pacer, made with its first use from either
+// goroutine of the stream; nil for any other socket.
+func (t *tunnel) pacerFor(s *stream, c net.Conn) *videoPacer {
+	if !s.video.Load() {
+		return nil
+	}
+	if v := s.pacer.Load(); v != nil {
+		return v
+	}
+	v := &videoPacer{backlog: t.backlog, write: func(b []byte) bool { return s.writeKiosk(c, b) == nil }}
+	if s.pacer.CompareAndSwap(nil, v) {
+		return v
+	}
+	return s.pacer.Load()
+}
+
+// backlog is what the tunnel has sent and not yet seen acknowledged.
+func (t *tunnel) backlog() int64 {
+	t.wmu.Lock()
+	defer t.wmu.Unlock()
+	return t.retained
+}
+
+// writeKiosk writes to the kiosk, one writer at a time: the pacer's messages
+// go between the intercom's whole frames.
+func (s *stream) writeKiosk(c net.Conn, b []byte) error {
+	s.kmu.Lock()
+	defer s.kmu.Unlock()
+	return writeKiosk(c, b)
+}
+
 // look notes a video or audio socket from the first bytes one way, the
-// request that opens it; an audio socket gets its G.722 coding (relayaudio.go).
+// request that opens it; an audio socket gets its G.722 coding (relayaudio.go),
+// a video socket its pacer (pacerFor).
 func (s *stream) look(seen *atomic.Bool, b []byte) {
 	if !seen.CompareAndSwap(false, true) {
 		return
 	}
-	if bytes.HasPrefix(b, []byte("GET /api/intercom/video/")) {
+	if bytes.HasPrefix(b, []byte(relayVideoPath)) {
 		s.video.Store(true)
 	} else if bytes.HasPrefix(b, []byte(relayAudioPath)) {
 		s.conv.CompareAndSwap(nil, newAudioConv())
-	}
-}
-
-// waitForVoice holds a video socket's data while more than relayBacklog is on
-// its way, so the voice goes first; false when the stream ended meanwhile.
-func (t *tunnel) waitForVoice(s *stream) bool {
-	for {
-		t.wmu.Lock()
-		backlog := t.retained
-		t.wmu.Unlock()
-		if backlog <= relayBacklog {
-			return true
-		}
-		select {
-		case <-s.done:
-			return false
-		case <-time.After(5 * time.Millisecond):
-		}
 	}
 }
 
