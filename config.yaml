@@ -1,5 +1,5 @@
 name: Intercom Gateway for Kiosk Satellite
-version: "0.3.1"
+version: "0.3.2"
 slug: intercom_gateway
 description: Connects Kiosk Satellite intercoms with an Asterisk/SIP PBX in both directions, and the Intercom Satellite apps through Home Assistant away from home.
 url: https://github.com/meiser79/intercom-gateway

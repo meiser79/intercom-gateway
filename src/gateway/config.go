@@ -16,7 +16,7 @@ import (
 
 const (
 	gatewayName  = "Intercom Gateway for Kiosk Satellite"
-	Version      = "0.3.1"
+	Version      = "0.3.2"
 	defaultAdmin = 2324
 )
 
