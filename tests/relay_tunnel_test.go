@@ -1083,3 +1083,42 @@ func TestRelayKeepsTheLANsNetworkOpen(t *testing.T) {
 		t.Fatalf("frame %d, stream %d, %q", kind, id, why)
 	}
 }
+
+// A kiosk with the baby monitor plugin is listed with its port, and an intercom
+// reaches that port of that kiosk; no other port is opened by it.
+func TestRelayReachesTheKiosksBabyMonitor(t *testing.T) {
+	host, admin := echoKiosk(t)
+	_, monitor := echoKiosk(t)
+	_, other := echoKiosk(t)
+	store, err := gateway.OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Update(gateway.Config{IntercomKey: relayKey, SIP: gateway.SIPConfig{Server: "pbx", RTPMin: 10000, RTPMax: 10100},
+		Bridges: []gateway.Bridge{{Name: "Haus", Enabled: true, User: "200",
+			Kiosks: []gateway.Kiosk{{Name: "Kinderzimmer", Host: host, Port: admin}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	mgr := gateway.NewManager(store, 0, 0)
+	d := gateway.NewDiscovery()
+	d.HandlePacket(monitorAnswer("0.0.0.0", monitor, 120), &net.UDPAddr{IP: net.ParseIP(host), Port: 5353})
+	mgr.SetDiscovery(d)
+	mgr.Relay().SetPorts(0, 0)
+	mgr.Relay().SetLocalKiosks(true)
+	srv := httptest.NewServer(gateway.NewUI(store, mgr, &gateway.LogBuffer{}))
+	t.Cleanup(srv.Close)
+	p, welcome := dialIntercom(t, "ws"+strings.TrimPrefix(srv.URL, "http")+"/relay/tunnel", relayKey)
+
+	kiosks, _ := welcome["kiosks"].([]any)
+	if len(kiosks) != 1 || kiosks[0].(map[string]any)["babymonitor"] != float64(monitor) {
+		t.Fatalf("kiosks: %v", welcome["kiosks"])
+	}
+	p.send(tOpen, 1, net.JoinHostPort(host, strconv.Itoa(monitor)))
+	if kind, id, why := p.frame(); kind != tOpened || id != 1 {
+		t.Fatalf("baby monitor port: frame %d, stream %d, %q", kind, id, why)
+	}
+	p.send(tOpen, 3, net.JoinHostPort(host, strconv.Itoa(other)))
+	if kind, id, why := p.frame(); kind != tClose || id != 3 || why != "not a kiosk" {
+		t.Fatalf("other port: frame %d, stream %d, %q", kind, id, why)
+	}
+}

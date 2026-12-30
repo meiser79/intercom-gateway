@@ -24,10 +24,16 @@ import (
 // asks every 30 s, from a port of its own. Both apps answer a query for the
 // service by multicast to 5353, not to the asking port, so the answers too
 // only reach the gateway when it listens on 5353.
+//
+// The Intercom Baby Monitor plugin on a kiosk registers
+// _intercom-bm._tcp.local with NsdManager, which answers queries. The
+// gateway asks for it with the kiosks and keeps its port by the kiosk's
+// address, so the relay lets listeners through to that port of that kiosk.
 
 const (
 	mdnsService     = "_kiosk-satellite._tcp.local"
 	gatewayService  = "_intercom-gw._tcp.local" // the gateway itself, for the app's relay
+	monitorService  = "_intercom-bm._tcp.local" // the baby monitor plugin on a kiosk
 	mdnsQueryEvery  = 30 * time.Second
 	mdnsForgetAfter = 100 * time.Second // three announcements missed
 )
@@ -47,11 +53,18 @@ type DiscoveredKiosk struct {
 	Relay   bool      `json:"relay,omitempty"` // an intercom in the relay's tunnel, at the gateway's port
 }
 
+// monitorPort is the baby monitor plugin's port on a kiosk, as last heard.
+type monitorPort struct {
+	port int
+	seen time.Time
+}
+
 // Discovery keeps the kiosks heard on the network. The zero value is not
 // usable; NewDiscovery makes one, Start opens its sockets.
 type Discovery struct {
 	mu        sync.Mutex
 	peers     map[string]DiscoveredKiosk
+	monitors  map[string]monitorPort // by the kiosk's address
 	query     *net.UDPConn
 	group     *net.UDPConn
 	listening bool
@@ -107,7 +120,7 @@ func (d *Discovery) Send(p []byte) {
 }
 
 func NewDiscovery() *Discovery {
-	return &Discovery{peers: map[string]DiscoveredKiosk{}, quit: make(chan struct{})}
+	return &Discovery{peers: map[string]DiscoveredKiosk{}, monitors: map[string]monitorPort{}, quit: make(chan struct{})}
 }
 
 // Start opens the query socket and, when it can, joins the group on 5353.
@@ -234,6 +247,18 @@ func (d *Discovery) Lookup(id string) (DiscoveredKiosk, bool) {
 	return p, true
 }
 
+// MonitorPort is the baby monitor plugin's port on the kiosk at this address
+// while it is heard, else 0.
+func (d *Discovery) MonitorPort(address string) int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	m, ok := d.monitors[address]
+	if !ok || time.Since(m.seen) > mdnsForgetAfter {
+		return 0
+	}
+	return m.port
+}
+
 // HandlePacket takes one mDNS packet. Tests call it directly.
 func (d *Discovery) HandlePacket(p []byte, src *net.UDPAddr) {
 	// Only packets that mention the services: a busy network sends hundreds
@@ -252,7 +277,8 @@ func (d *Discovery) HandlePacket(p []byte, src *net.UDPAddr) {
 		}
 		return
 	}
-	if !kiosks || p[2]&0x80 == 0 {
+	monitors := bytes.Contains(p, []byte("_intercom-bm"))
+	if !(kiosks || monitors) || p[2]&0x80 == 0 {
 		return
 	}
 	be16 := func(o int) int { return int(binary.BigEndian.Uint16(p[o:])) }
@@ -288,7 +314,7 @@ func (d *Discovery) HandlePacket(p []byte, src *net.UDPAddr) {
 		name = strings.ToLower(name)
 		switch typ {
 		case 12: // PTR
-			if name == mdnsService {
+			if name == mdnsService || name == monitorService {
 				if t, _, ok := readName(p, o); ok {
 					t = strings.ToLower(t)
 					names[t], ttls[t] = true, ttl
@@ -336,6 +362,21 @@ func (d *Discovery) HandlePacket(p []byte, src *net.UDPAddr) {
 	defer d.mu.Unlock()
 	home = d.home
 	for inst := range names {
+		if s, ok := srv[inst]; ok && strings.HasSuffix(inst, "."+monitorService) {
+			addr := addrs[s.target]
+			if !usableAddr(addr) {
+				if src == nil {
+					continue
+				}
+				addr = src.IP.String()
+			}
+			if ttls[inst] == 0 {
+				delete(d.monitors, addr)
+			} else if s.port > 0 {
+				d.monitors[addr] = monitorPort{s.port, now}
+			}
+			continue
+		}
 		s, ok := srv[inst]
 		e, ok2 := txt[inst]
 		if !strings.HasSuffix(inst, suffix) || !ok || !ok2 {
@@ -385,16 +426,19 @@ func usableAddr(a string) bool {
 	return a != "" && a != "0.0.0.0" && !strings.HasPrefix(a, "127.") && !strings.HasPrefix(a, "169.254.")
 }
 
-// mdnsQuery asks for the service's PTR records.
+// mdnsQuery asks for the kiosks' and the baby monitors' PTR records.
 func mdnsQuery() []byte {
-	b := make([]byte, 12, 64)
+	b := make([]byte, 12, 96)
 	binary.BigEndian.PutUint16(b, uint16(rand.Intn(1<<16)))
-	b[5] = 1 // one question
-	for _, l := range strings.Split(mdnsService, ".") {
-		b = append(b, byte(len(l)))
-		b = append(b, l...)
+	b[5] = 2 // two questions
+	for _, service := range []string{mdnsService, monitorService} {
+		for _, l := range strings.Split(service, ".") {
+			b = append(b, byte(len(l)))
+			b = append(b, l...)
+		}
+		b = append(b, 0, 0, 12, 0, 1)
 	}
-	return append(b, 0, 0, 12, 0, 1)
+	return b
 }
 
 // readName reads a DNS name at off, following compression pointers, and

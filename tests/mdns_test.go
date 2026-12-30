@@ -234,3 +234,39 @@ func TestDiscoveryIntercomAtHome(t *testing.T) {
 		t.Fatalf("lookup: %+v %v", k, ok)
 	}
 }
+
+const monitorService = "_intercom-bm._tcp.local"
+
+// monitorAnswer is how Android's NsdManager answers a query for the baby
+// monitor plugin: PTR, SRV with the port, TXT and the kiosk's address.
+func monitorAnswer(addr string, port, ttl int) []byte {
+	inst := "Intercom Baby Monitor." + monitorService
+	host := "Android_1234.local"
+	b := []byte{0, 0, 0x84, 0, 0, 0, 0, 1, 0, 0, 0, 3}
+	b = dnsRecord(b, monitorService, 12, 1, ttl, dnsName(nil, inst))
+	srv := binary.BigEndian.AppendUint16([]byte{0, 0, 0, 0}, uint16(port))
+	b = dnsRecord(b, inst, 33, 0x8001, ttl, dnsName(srv, host))
+	b = dnsRecord(b, inst, 16, 0x8001, ttl, append([]byte{9}, "version=1"...))
+	return dnsRecord(b, host, 1, 0x8001, ttl, net.ParseIP(addr).To4())
+}
+
+// The plugin's port is kept by the kiosk's address, and goes with its goodbye.
+func TestDiscoveryReadsTheBabyMonitor(t *testing.T) {
+	d := gateway.NewDiscovery()
+	d.HandlePacket(announcement("a1b2", "Kinderzimmer", "192.168.1.50", 2324, 120), from("192.168.1.50"))
+	d.HandlePacket(monitorAnswer("192.168.1.50", 2360, 120), from("192.168.1.50"))
+	if p := d.MonitorPort("192.168.1.50"); p != 2360 {
+		t.Fatalf("baby monitor port %d", p)
+	}
+	if p := d.MonitorPort("192.168.1.51"); p != 0 {
+		t.Fatalf("another kiosk has the plugin: %d", p)
+	}
+	// It is no kiosk of its own.
+	if l := d.List(); len(l) != 1 || l[0].ID != "a1b2" {
+		t.Fatalf("kiosks: %+v", l)
+	}
+	d.HandlePacket(monitorAnswer("192.168.1.50", 2360, 0), from("192.168.1.50"))
+	if p := d.MonitorPort("192.168.1.50"); p != 0 {
+		t.Fatalf("port kept after the goodbye: %d", p)
+	}
+}

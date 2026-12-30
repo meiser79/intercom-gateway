@@ -122,6 +122,9 @@ type RelayKiosk struct {
 	Address string `json:"address"`
 	Port    int    `json:"port"` // remote admin port
 	TLS     bool   `json:"tls"`
+	// Babymonitor is the baby monitor plugin's port on the kiosk, heard over
+	// mDNS; 0 without it.
+	Babymonitor int `json:"babymonitor,omitempty"`
 }
 
 // RelayIntercom is a connected intercom, for the status page.
@@ -237,17 +240,25 @@ func (r *Relay) kiosksFor(self string) []RelayKiosk {
 	for _, k := range r.Relayed() {
 		seen[k.ID] = true
 		if k.ID != self {
-			out = append(out, RelayKiosk{k.ID, k.Name, k.Address, k.Port, k.TLS})
+			out = append(out, RelayKiosk{ID: k.ID, Name: k.Name, Address: k.Address, Port: k.Port, TLS: k.TLS})
 		}
 	}
-	if d := r.disc(); d != nil {
+	d := r.disc()
+	monitor := func(address string) int {
+		if d == nil {
+			return 0
+		}
+		return d.MonitorPort(address)
+	}
+	if d != nil {
 		for _, k := range d.List() {
 			// An intercom in the tunnel is not on the network, though it may still be
 			// listed from before it left.
 			if k.Relay || r.Announces(k.ID) || seen[k.ID] {
 				continue
 			}
-			out = append(out, RelayKiosk{k.ID, k.Name, k.Address, k.Port, k.TLS})
+			out = append(out, RelayKiosk{ID: k.ID, Name: k.Name, Address: k.Address, Port: k.Port, TLS: k.TLS,
+				Babymonitor: monitor(k.Address)})
 			seen[k.ID] = true
 			seen[net.JoinHostPort(k.Address, strconv.Itoa(k.Port))] = true
 		}
@@ -268,11 +279,11 @@ func (r *Relay) kiosksFor(self string) []RelayKiosk {
 				continue
 			}
 			seen[addr] = true
-			out = append(out, RelayKiosk{ID: k.ID, Name: k.Name, Address: k.Host, Port: port})
+			out = append(out, RelayKiosk{ID: k.ID, Name: k.Name, Address: k.Host, Port: port, Babymonitor: monitor(k.Host)})
 		}
 	}
 	for _, k := range r.lineKiosks() {
-		out = append(out, RelayKiosk{k.ID, k.Name, k.Address, k.Port, false})
+		out = append(out, RelayKiosk{ID: k.ID, Name: k.Name, Address: k.Address, Port: k.Port})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Name != out[j].Name {
@@ -287,8 +298,9 @@ func (r *Relay) kiosksFor(self string) []RelayKiosk {
 }
 
 // allowed is whether the intercom self may connect to addr. On a kiosk that
-// is its admin port; another port only once the kiosk names it as its call
-// port, which dial asks for: then askAt is the admin port to ask at, else 0.
+// is its admin port or its baby monitor's port, heard over mDNS; another port
+// only once the kiosk names it as its call port, which dial asks for: then
+// askAt is the admin port to ask at, else 0.
 // On the gateway's own address only its intercom ports and another
 // intercom's port.
 func (r *Relay) allowed(addr, self string) (askAt int, ok bool) {
@@ -319,7 +331,7 @@ func (r *Relay) allowed(addr, self string) (askAt int, ok bool) {
 		if k.Address != host {
 			continue
 		}
-		if k.Port == p {
+		if k.Port == p || k.Babymonitor == p {
 			return 0, true
 		}
 		admin = k.Port
