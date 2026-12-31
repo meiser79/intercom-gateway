@@ -103,7 +103,7 @@ func dialIntercomAs(t *testing.T, url, key, id string) (*fakeIntercom, map[strin
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { c.Close() })
-	hello := map[string]string{"type": "hello", "id": id, "name": "Pixel", "version": "test",
+	hello := map[string]string{"type": "hello", "id": id, "name": "Phone", "version": "test",
 		"token": makeToken(key, "relay", id)}
 	if err := c.WriteJSON(hello); err != nil {
 		t.Fatal(err)
@@ -238,7 +238,7 @@ func TestRelayStatus(t *testing.T) {
 	}
 	defer res.Body.Close()
 	var intercoms []map[string]any
-	if err := json.NewDecoder(res.Body).Decode(&intercoms); err != nil || len(intercoms) != 1 || intercoms[0]["name"] != "Pixel" {
+	if err := json.NewDecoder(res.Body).Decode(&intercoms); err != nil || len(intercoms) != 1 || intercoms[0]["name"] != "Phone" {
 		t.Fatalf("status: %v %v", intercoms, err)
 	}
 }
@@ -433,7 +433,7 @@ func TestRelayLeavesTunnelIntercomsOut(t *testing.T) {
 	mgr.Relay().SetPorts(0, 0)
 	d := gateway.NewDiscovery()
 	mgr.SetDiscovery(d)
-	d.HandlePacket(announcement("intercom-1", "Pixel", "192.168.1.30", 2324, 120), from("192.168.1.30"))
+	d.HandlePacket(announcement("intercom-1", "Phone", "192.168.1.30", 2324, 120), from("192.168.1.30"))
 	d.HandlePacket(announcement("a1b2", "Küche", "192.168.1.50", 2324, 120), from("192.168.1.50"))
 	srv := httptest.NewServer(gateway.NewUI(store, mgr, &gateway.LogBuffer{}))
 	t.Cleanup(srv.Close)
@@ -513,7 +513,7 @@ func TestRelayIntercomIsFound(t *testing.T) {
 	_, welcome := dialIntercom(t, "ws"+strings.TrimPrefix(srv.URL, "http"), relayKey)
 	port := int(welcome["port"].(float64))
 	k, ok := d.Lookup("intercom-1")
-	if !ok || !k.Relay || k.Address != "127.0.0.1" || k.Port != port || k.Name != "Pixel" {
+	if !ok || !k.Relay || k.Address != "127.0.0.1" || k.Port != port || k.Name != "Phone" {
 		t.Fatalf("lookup: %+v %v, port %d", k, ok, port)
 	}
 	if l := d.List(); len(l) != 1 || l[0].ID != "intercom-1" {
@@ -572,7 +572,7 @@ func TestRelayRefusesATokenForAnotherIntercom(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	if err := c.WriteJSON(map[string]string{"type": "hello", "id": "intercom-2", "name": "Pixel",
+	if err := c.WriteJSON(map[string]string{"type": "hello", "id": "intercom-2", "name": "Phone",
 		"version": "test", "token": makeToken(relayKey, "relay", "intercom-1")}); err != nil {
 		t.Fatal(err)
 	}
@@ -707,7 +707,7 @@ func TestRelayLeavesTheBridgesIntercomOut(t *testing.T) {
 	if _, err := store.Update(gateway.Config{IntercomKey: relayKey, SIP: gateway.SIPConfig{Server: "pbx", RTPMin: 10000, RTPMax: 10100},
 		Bridges: []gateway.Bridge{{Name: "Haus", Enabled: true, User: "200", Kiosks: []gateway.Kiosk{
 			{Name: "Flur", Host: host, Port: port},
-			{ID: "intercom-1", Name: "Pixel", Host: "192.168.1.77", Port: 2324},
+			{ID: "intercom-1", Name: "Phone", Host: "192.168.1.77", Port: 2324},
 		}}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -749,22 +749,22 @@ func TestRelayIntercomsReachEachOther(t *testing.T) {
 	t.Cleanup(srv.Close)
 	url := "ws" + strings.TrimPrefix(srv.URL, "http") + "/relay/tunnel"
 
-	pixel, w1 := dialIntercomAs(t, url, relayKey, "intercom-1")
+	phone, w1 := dialIntercomAs(t, url, relayKey, "intercom-1")
 	if ks := w1["kiosks"].([]any); len(ks) != 0 {
 		t.Fatalf("intercom-1 alone sees %v", ks)
 	}
-	pixelPort := int(w1["port"].(float64))
+	phonePort := int(w1["port"].(float64))
 	desktop, w2 := dialIntercomAs(t, url, relayKey, "desktop-1")
 	ks := w2["kiosks"].([]any)
 	if len(ks) != 1 {
 		t.Fatalf("desktop-1 sees %v", ks)
 	}
-	if k := ks[0].(map[string]any); k["id"] != "intercom-1" || k["address"] != "127.0.0.1" || k["port"] != float64(pixelPort) {
+	if k := ks[0].(map[string]any); k["id"] != "intercom-1" || k["address"] != "127.0.0.1" || k["port"] != float64(phonePort) {
 		t.Fatalf("desktop-1 sees intercom-1 as %v", k)
 	}
 	// intercom-1 hears of desktop-1 by itself.
 	for {
-		m := pixel.control()
+		m := phone.control()
 		if m["type"] == "kiosks" {
 			if l := m["kiosks"].([]any); len(l) == 1 && l[0].(map[string]any)["id"] == "desktop-1" {
 				break
@@ -773,19 +773,19 @@ func TestRelayIntercomsReachEachOther(t *testing.T) {
 	}
 
 	// desktop-1 opens a stream to intercom-1's port; intercom-1 gets it as a kiosk's connection.
-	desktop.send(tOpen, 1, net.JoinHostPort("127.0.0.1", strconv.Itoa(pixelPort)))
-	kind, sid, from := pixel.frame()
+	desktop.send(tOpen, 1, net.JoinHostPort("127.0.0.1", strconv.Itoa(phonePort)))
+	kind, sid, from := phone.frame()
 	if kind != tOpen || sid%2 != 0 || from != "127.0.0.1" {
 		t.Fatalf("intercom-1 got frame %d, stream %d, from %q", kind, sid, from)
 	}
-	pixel.send(tOpened, sid, "")
+	phone.send(tOpened, sid, "")
 	if kind, id, _ := desktop.frame(); kind != tOpened || id != 1 {
 		t.Fatalf("desktop-1 got frame %d for stream %d", kind, id)
 	}
 	desktop.send(tData, 1, "GET /api/intercom/identity")
 	got := ""
 	for got != "GET /api/intercom/identity" {
-		kind, id, b := pixel.frame()
+		kind, id, b := phone.frame()
 		if kind != tData || id != sid {
 			t.Fatalf("intercom-1 got frame %d for stream %d", kind, id)
 		}
@@ -916,12 +916,12 @@ func TestRelayIntercomAtHomeEndsItsTunnel(t *testing.T) {
 	port := int(welcome["port"].(float64))
 
 	// The gateway's own announcement, as it comes back from the network, ends nothing.
-	d.HandlePacket(gateway.IntercomAnnouncement("intercom-1", "Pixel", "test", port, false, net.ParseIP("127.0.0.1"), 4500), from("127.0.0.1"))
+	d.HandlePacket(gateway.IntercomAnnouncement("intercom-1", "Phone", "test", port, false, net.ParseIP("127.0.0.1"), 4500), from("127.0.0.1"))
 	if k, ok := d.Lookup("intercom-1"); !ok || !k.Relay {
 		t.Fatalf("after its own announcement: %+v %v", k, ok)
 	}
 
-	d.HandlePacket(announcement("intercom-1", "Pixel", "192.168.1.12", 2324, 120), from("192.168.1.12"))
+	d.HandlePacket(announcement("intercom-1", "Phone", "192.168.1.12", 2324, 120), from("192.168.1.12"))
 	_ = p.c.SetReadDeadline(time.Now().Add(5 * time.Second))
 	for {
 		if _, _, err := p.c.ReadMessage(); err != nil {
@@ -979,13 +979,13 @@ func TestRelayIntercomAtHomeThatAnswersKeepsItsTunnel(t *testing.T) {
 		}
 	}()
 
-	d.HandlePacket(announcement("intercom-1", "Pixel", "192.168.1.12", 2324, 120), from("192.168.1.12"))
+	d.HandlePacket(announcement("intercom-1", "Phone", "192.168.1.12", 2324, 120), from("192.168.1.12"))
 	select {
 	case <-pinged:
 	case <-time.After(2 * time.Second):
 		t.Fatal("no ping")
 	}
-	d.HandlePacket(announcement("intercom-1", "Pixel", "192.168.1.12", 2324, 120), from("192.168.1.12"))
+	d.HandlePacket(announcement("intercom-1", "Phone", "192.168.1.12", 2324, 120), from("192.168.1.12"))
 	select {
 	case err := <-read:
 		t.Fatalf("the tunnel ended: %v", err)

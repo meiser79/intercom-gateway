@@ -78,7 +78,7 @@ func TestRelayPacesTheKiosksVideo(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { c.Close() })
-	if err := c.WriteJSON(map[string]any{"type": "hello", "id": "intercom-1", "name": "Pixel", "version": "test",
+	if err := c.WriteJSON(map[string]any{"type": "hello", "id": "intercom-1", "name": "Phone", "version": "test",
 		"token": makeToken(relayKey, "relay", "intercom-1")}); err != nil {
 		t.Fatal(err)
 	}

@@ -127,7 +127,7 @@ func tokenFrom(tok string) string {
 func callLine(t *testing.T, linePort int, call string, f *callerServer) string {
 	t.Helper()
 	body, _ := json.Marshal(map[string]any{"call": call, "kind": "call", "from": map[string]any{
-		"id": "phone-1", "name": "Pixel 9a", "address": "10.9.9.9", "port": f.port(), "tls": false}})
+		"id": "phone-1", "name": "Phone", "address": "10.9.9.9", "port": f.port(), "tls": false}})
 	req, _ := http.NewRequest(http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/api/intercom/call", linePort), bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+makeToken(testKey, call, "phone-1"))
 	resp, err := http.DefaultClient.Do(req)
@@ -232,7 +232,7 @@ func TestLineCallsThePBX(t *testing.T) {
 	if !strings.HasPrefix(inv.ruri(), "sip:601@") {
 		t.Fatalf("dialed %s", inv.ruri())
 	}
-	if !strings.HasPrefix(inv.get("from"), `"Pixel 9a" <sip:`+pbxUser+"@") {
+	if !strings.HasPrefix(inv.get("from"), `"Phone" <sip:`+pbxUser+"@") {
 		t.Fatalf("From %q", inv.get("from"))
 	}
 	gwMedia := mediaAddr(inv)

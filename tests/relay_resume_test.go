@@ -25,7 +25,7 @@ func dialResume(t *testing.T, url, resume string, got map[string]uint64) (*fakeI
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { c.Close() })
-	hello := map[string]any{"type": "hello", "id": "intercom-1", "name": "Pixel", "version": "test",
+	hello := map[string]any{"type": "hello", "id": "intercom-1", "name": "Phone", "version": "test",
 		"token": makeToken(relayKey, "relay", "intercom-1"), "resume": resume}
 	if got != nil {
 		hello["got"] = got

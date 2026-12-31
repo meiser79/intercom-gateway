@@ -152,12 +152,12 @@ func TestDiscoveryListsByName(t *testing.T) {
 func TestIntercomAnnouncement(t *testing.T) {
 	d := gateway.NewDiscovery()
 	ip := net.ParseIP("192.168.1.10")
-	d.HandlePacket(gateway.IntercomAnnouncement("intercom-1", "Pixel", "1.1.0", 2331, true, ip, 4500), from("192.168.1.10"))
+	d.HandlePacket(gateway.IntercomAnnouncement("intercom-1", "Phone", "1.1.0", 2331, true, ip, 4500), from("192.168.1.10"))
 	l := d.List()
-	if len(l) != 1 || l[0].ID != "intercom-1" || l[0].Name != "Pixel" || l[0].Address != "192.168.1.10" || l[0].Port != 2331 || !l[0].TLS {
+	if len(l) != 1 || l[0].ID != "intercom-1" || l[0].Name != "Phone" || l[0].Address != "192.168.1.10" || l[0].Port != 2331 || !l[0].TLS {
 		t.Fatalf("peers: %+v", l)
 	}
-	d.HandlePacket(gateway.IntercomAnnouncement("intercom-1", "Pixel", "1.1.0", 2331, true, ip, 0), from("192.168.1.10"))
+	d.HandlePacket(gateway.IntercomAnnouncement("intercom-1", "Phone", "1.1.0", 2331, true, ip, 0), from("192.168.1.10"))
 	if l := d.List(); len(l) != 0 {
 		t.Fatalf("after the goodbye: %+v", l)
 	}
@@ -170,7 +170,7 @@ func TestDiscoveryRelayHooks(t *testing.T) {
 	asked := 0
 	home := 0
 	d.SetRelayHooks(func() { asked++ }, func(id string) bool { return id == "intercom-1" }, func(string) { home++ }, nil)
-	d.HandlePacket(gateway.IntercomAnnouncement("intercom-1", "Pixel", "1.1.0", 2331, false, net.ParseIP("192.168.1.10"), 4500), from("192.168.1.10"))
+	d.HandlePacket(gateway.IntercomAnnouncement("intercom-1", "Phone", "1.1.0", 2331, false, net.ParseIP("192.168.1.10"), 4500), from("192.168.1.10"))
 	if home != 0 {
 		t.Fatal("the gateway's own announcement counted as the intercom at home")
 	}
@@ -222,11 +222,11 @@ func TestDiscoveryIntercomAtHome(t *testing.T) {
 	d := gateway.NewDiscovery()
 	var home []string
 	d.SetRelayHooks(func() {}, func(id string) bool { return id == "intercom-1" }, func(id string) { home = append(home, id) }, nil)
-	d.HandlePacket(announcement("intercom-1", "Pixel", "192.168.1.12", 2324, 0), from("192.168.1.12"))
+	d.HandlePacket(announcement("intercom-1", "Phone", "192.168.1.12", 2324, 0), from("192.168.1.12"))
 	if len(home) != 0 {
 		t.Fatalf("a goodbye counted as home: %v", home)
 	}
-	d.HandlePacket(announcement("intercom-1", "Pixel", "192.168.1.12", 2324, 120), from("192.168.1.12"))
+	d.HandlePacket(announcement("intercom-1", "Phone", "192.168.1.12", 2324, 120), from("192.168.1.12"))
 	if len(home) != 1 || home[0] != "intercom-1" {
 		t.Fatalf("home: %v", home)
 	}

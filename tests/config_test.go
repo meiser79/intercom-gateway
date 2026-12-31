@@ -44,7 +44,7 @@ func TestKiosksAreSortedByName(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, err := store.Update(gateway.Config{Bridges: []gateway.Bridge{{Name: "Haus", Kiosks: []gateway.Kiosk{
-		{Name: "Wohnzimmer", Host: "10.0.0.3"}, {Name: "Flur", Host: "10.0.0.1"}, {Name: "Echo Dot 2", Host: "10.0.0.9"}, {Name: "Ärztezimmer", Host: "10.0.0.4"},
+		{Name: "Wohnzimmer", Host: "10.0.0.3"}, {Name: "Flur", Host: "10.0.0.1"}, {Name: "Bad 2", Host: "10.0.0.9"}, {Name: "Ärztezimmer", Host: "10.0.0.4"},
 	}}}})
 	if err != nil {
 		t.Fatal(err)
@@ -53,7 +53,7 @@ func TestKiosksAreSortedByName(t *testing.T) {
 	for _, k := range cfg.Bridges[0].Kiosks {
 		got = append(got, k.Name)
 	}
-	want := []string{"Ärztezimmer", "Echo Dot 2", "Flur", "Wohnzimmer"}
+	want := []string{"Ärztezimmer", "Bad 2", "Flur", "Wohnzimmer"}
 	for i := range want {
 		if got[i] != want[i] {
 			t.Fatalf("order %v, want %v", got, want)
