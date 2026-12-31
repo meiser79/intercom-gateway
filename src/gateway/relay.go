@@ -240,7 +240,8 @@ func (r *Relay) kiosksFor(self string) []RelayKiosk {
 	for _, k := range r.Relayed() {
 		seen[k.ID] = true
 		if k.ID != self {
-			out = append(out, RelayKiosk{ID: k.ID, Name: k.Name, Address: k.Address, Port: k.Port, TLS: k.TLS})
+			out = append(out, RelayKiosk{ID: k.ID, Name: k.Name, Address: k.Address, Port: k.Port, TLS: k.TLS,
+				Babymonitor: r.monitorOf(k.ID)})
 		}
 	}
 	d := r.disc()
@@ -320,7 +321,7 @@ func (r *Relay) allowed(addr, self string) (askAt int, ok bool) {
 		}
 		// Not any other port: Home Assistant and its apps listen there too.
 		for _, k := range r.Relayed() {
-			if k.Port == p && k.ID != self {
+			if k.ID != self && (k.Port == p || r.monitorOf(k.ID) == p) {
 				return 0, true
 			}
 		}
@@ -449,6 +450,7 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		r.release(t.port)
 		r.announce(t, 0)
 	}
+	t.monitor(false, false, "")
 	log.Printf("relay: intercom %q disconnected after %s: %s", t.name, time.Since(t.since).Round(time.Second), t.reason())
 }
 
@@ -477,14 +479,20 @@ type tunnel struct {
 	wake              chan struct{} // a new connection was offered
 	waiting           atomic.Bool   // the tunnel broke and waits for the intercom
 
-	mu      sync.Mutex
-	ln      net.Listener // port P, nil when none was free; set after the tunnel is listed
-	port    int
-	streams map[uint32]*stream
-	lastID  uint32 // the last even id the gateway gave out
-	why     string // why the tunnel ended, for the log
-	next    *resumeReq
-	done    bool // run is over, nothing more is taken over
+	mu   sync.Mutex
+	ln   net.Listener // port P, nil when none was free; set after the tunnel is listed
+	port int
+	// The intercom sends a room as a baby monitor away from home: port M on the
+	// LAN, announced as _intercom-bm._tcp, leads to its baby monitor server.
+	monLn      net.Listener
+	monPort    int
+	monTLS     bool
+	monVersion string
+	streams    map[uint32]*stream
+	lastID     uint32 // the last even id the gateway gave out
+	why        string // why the tunnel ended, for the log
+	next       *resumeReq
+	done       bool // run is over, nothing more is taken over
 }
 
 // end closes the tunnel from the gateway's side and notes why; it does not
@@ -657,7 +665,7 @@ func (t *tunnel) run() {
 	go t.watchKiosks(done, kiosks)
 	go t.ackLoop(done)
 	if t.ln != nil {
-		go t.accept()
+		go t.accept(t.ln, "")
 		go func() { // announced twice, a second apart, as mDNS asks for a new name
 			t.relay.announce(t, relayRecordTTL)
 			select {
@@ -712,9 +720,20 @@ func (t *tunnel) serve(conn *websocket.Conn) error {
 		if kind != websocket.BinaryMessage {
 			// The intercom's keepalive: it asks every few minutes, and a missing pong tells it
 			// that the tunnel is gone. Other control messages are ignored.
-			var m struct{ Type string }
-			if json.Unmarshal(msg, &m) == nil && m.Type == "ping" {
-				_ = t.sendJSON(map[string]string{"type": "pong"})
+			var m struct {
+				Type    string
+				On      bool
+				TLS     bool
+				Version string
+			}
+			if json.Unmarshal(msg, &m) == nil {
+				switch m.Type {
+				case "ping":
+					_ = t.sendJSON(map[string]string{"type": "pong"})
+				case "monitor":
+					// The intercom sends a room as a baby monitor, or stopped.
+					t.monitor(m.On, m.TLS, m.Version)
+				}
 			}
 			continue
 		}
@@ -853,9 +872,11 @@ func (t *tunnel) stalled(id uint32, s *stream) {
 
 // accept takes the kiosks' connections on port P and asks the intercom to
 // connect each to its own server.
-func (t *tunnel) accept() {
+// accept takes the kiosks' connections on ln into the tunnel; target goes with
+// the open after the kiosk's address: "babymonitor" for port M, empty for P.
+func (t *tunnel) accept(ln net.Listener, target string) {
 	for {
-		c, err := t.ln.Accept()
+		c, err := ln.Accept()
 		if err != nil {
 			return
 		}
@@ -879,6 +900,9 @@ func (t *tunnel) accept() {
 		from := ""
 		if a, ok := c.RemoteAddr().(*net.TCPAddr); ok {
 			from = a.IP.String()
+		}
+		if target != "" {
+			from += " " + target
 		}
 		if t.send(frameOpen, id, []byte(from)) != nil {
 			t.drop(id, s, "")

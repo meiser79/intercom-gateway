@@ -52,6 +52,37 @@ func IntercomAnnouncement(id, name, version string, port int, tls bool, ip net.I
 	return dnsRecord(b, host, 1, 0x8001, hostTTL, ip.To4())
 }
 
+// MonitorAnnouncement announces an intercom's baby monitor at ip:port as the
+// plugin announces a kiosk's: PTR, SRV, TXT (name, version, tls, relay) and A.
+// relay=1 tells listeners that the room comes through the tunnel, so they ask
+// for G.722. ttl 0 is the goodbye.
+func MonitorAnnouncement(id, name, version string, port int, tls bool, ip net.IP, ttl uint32) []byte {
+	inst := "bm-" + id + "." + monitorService
+	host := "ks-relay-" + id + ".local"
+	hostTTL := uint32(relayHostTTL)
+	if ttl == 0 {
+		hostTTL = 0
+	}
+	b := []byte{0, 0, 0x84, 0, 0, 0, 0, 4, 0, 0, 0, 0}
+	b = dnsRecord(b, monitorService, 12, 1, ttl, dnsName(nil, inst))
+	srv := binary.BigEndian.AppendUint16([]byte{0, 0, 0, 0}, uint16(port))
+	b = dnsRecord(b, inst, 33, 0x8001, ttl, dnsName(srv, host))
+	flag := "0"
+	if tls {
+		flag = "1"
+	}
+	var txt []byte
+	for _, e := range []string{"name=" + name, "version=" + version, "tls=" + flag, "relay=1"} {
+		if len(e) > 255 {
+			e = e[:255]
+		}
+		txt = append(txt, byte(len(e)))
+		txt = append(txt, e...)
+	}
+	b = dnsRecord(b, inst, 16, 0x8001, ttl, txt)
+	return dnsRecord(b, host, 1, 0x8001, hostTTL, ip.To4())
+}
+
 // GatewayAnnouncement announces the gateway itself, so the app finds the
 // app's slug on the home network and can reach the relay through Home
 // Assistant from outside: PTR, SRV (the page's port), TXT (id, slug, version)
@@ -180,6 +211,109 @@ func (r *Relay) announce(t *tunnel, ttl uint32) {
 		return
 	}
 	d.Send(IntercomAnnouncement(t.id, t.name, t.version, port, t.tls, ip, ttl))
+	if mport, tls, version := t.monitorNow(); mport != 0 && ttl > 0 {
+		d.Send(MonitorAnnouncement(t.id, t.name, version, mport, tls, ip, ttl))
+	}
+}
+
+// announceMonitor sends an intercom's baby monitor records, or its goodbye
+// with ttl 0, under the same rules as announce.
+func (r *Relay) announceMonitor(t *tunnel, port int, tls bool, version string, ttl uint32) {
+	r.say.Lock()
+	defer r.say.Unlock()
+	if ttl > 0 && r.silent || port == 0 {
+		return
+	}
+	r.mu.Lock()
+	cur := r.intercoms[t.id]
+	r.mu.Unlock()
+	// A newer tunnel of the intercom announces the same name: a goodbye would take its records.
+	if ttl > 0 && cur != t || ttl == 0 && cur != nil && cur != t {
+		return
+	}
+	d := r.disc()
+	ip := r.lanIP()
+	if d == nil || ip == nil {
+		return
+	}
+	d.Send(MonitorAnnouncement(t.id, t.name, version, port, tls, ip, ttl))
+}
+
+// monitorNow is the intercom's baby monitor port, 0 while it sends none.
+func (t *tunnel) monitorNow() (int, bool, string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.monPort, t.monTLS, t.monVersion
+}
+
+// monitorOf is the baby monitor port of the intercom with this id, 0 for none.
+func (r *Relay) monitorOf(id string) int {
+	r.mu.Lock()
+	t := r.intercoms[id]
+	r.mu.Unlock()
+	if t == nil {
+		return 0
+	}
+	port, _, _ := t.monitorNow()
+	return port
+}
+
+// monitor opens port M while the intercom sends a room as a baby monitor, and
+// announces it; off closes the port and says goodbye. The other intercoms'
+// lists show the port at once.
+func (t *tunnel) monitor(on, tls bool, version string) {
+	r := t.relay
+	t.mu.Lock()
+	ln, port, wasTLS, wasVersion := t.monLn, t.monPort, t.monTLS, t.monVersion
+	if on && ln != nil {
+		t.monTLS, t.monVersion = tls, version
+	}
+	if !on {
+		t.monLn, t.monPort = nil, 0
+	}
+	t.mu.Unlock()
+	switch {
+	case on && ln != nil:
+		if tls != wasTLS || version != wasVersion {
+			r.announceMonitor(t, port, tls, version, relayRecordTTL)
+		}
+		return
+	case on:
+		ln, port = r.listen(t.id + "/babymonitor")
+		if ln == nil {
+			log.Printf("relay: no free port for intercom %q's baby monitor", t.name)
+			return
+		}
+		t.mu.Lock()
+		if t.done {
+			t.mu.Unlock()
+			ln.Close()
+			r.release(port)
+			return
+		}
+		t.monLn, t.monPort, t.monTLS, t.monVersion = ln, port, tls, version
+		t.mu.Unlock()
+		log.Printf("relay: intercom %q sends a baby monitor, port %d", t.name, port)
+		go t.accept(ln, "babymonitor")
+		r.announceMonitor(t, port, tls, version, relayRecordTTL)
+		go func() { // twice, a second apart, as for the intercom
+			select {
+			case <-time.After(time.Second):
+				if p, s, v := t.monitorNow(); p == port {
+					r.announceMonitor(t, p, s, v, relayRecordTTL)
+				}
+			case <-t.stop:
+			}
+		}()
+	case ln != nil:
+		ln.Close()
+		r.release(port)
+		r.announceMonitor(t, port, wasTLS, wasVersion, 0)
+		log.Printf("relay: intercom %q stopped its baby monitor", t.name)
+	default:
+		return
+	}
+	r.kickOthers(t)
 }
 
 // Goodbye takes back the gateway's and the intercoms' records as the gateway
@@ -204,6 +338,9 @@ func (r *Relay) Goodbye() {
 	for _, t := range r.tunnels() {
 		if port := t.portNow(); port != 0 {
 			d.Send(IntercomAnnouncement(t.id, t.name, t.version, port, t.tls, ip, 0))
+		}
+		if port, tls, version := t.monitorNow(); port != 0 {
+			d.Send(MonitorAnnouncement(t.id, t.name, version, port, tls, ip, 0))
 		}
 	}
 }

@@ -268,7 +268,8 @@ func (d *Discovery) HandlePacket(p []byte, src *net.UDPAddr) {
 		return
 	}
 	kiosks := bytes.Contains(p, []byte("_kiosk-satellite"))
-	if p[2]&0x80 == 0 && (kiosks || bytes.Contains(p, []byte("_intercom-gw"))) {
+	// A query for the baby monitors too: an intercom's goes out with the relay's announcements.
+	if p[2]&0x80 == 0 && (kiosks || bytes.Contains(p, []byte("_intercom-gw")) || bytes.Contains(p, []byte("_intercom-bm"))) {
 		d.mu.Lock()
 		f := d.onQuery
 		d.mu.Unlock()

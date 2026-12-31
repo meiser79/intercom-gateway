@@ -1122,3 +1122,95 @@ func TestRelayReachesTheKiosksBabyMonitor(t *testing.T) {
 		t.Fatalf("other port: frame %d, stream %d, %q", kind, id, why)
 	}
 }
+
+// An intercom that sends a room as a baby monitor gets port M: another intercom
+// sees it in its list as the intercom's babymonitor, reaches it through the
+// tunnel, and the sender gets the stream marked for its baby monitor server.
+// Stopping closes the port and takes it out of the list.
+func TestRelayCarriesAnIntercomsBabyMonitor(t *testing.T) {
+	store, err := gateway.OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Update(gateway.Config{IntercomKey: relayKey,
+		SIP: gateway.SIPConfig{Server: "pbx", LocalIP: "127.0.0.1", RTPMin: 10000, RTPMax: 10100}}); err != nil {
+		t.Fatal(err)
+	}
+	mgr := gateway.NewManager(store, 0, 0)
+	mgr.Relay().SetPorts(0, 0)
+	srv := httptest.NewServer(gateway.NewUI(store, mgr, &gateway.LogBuffer{}))
+	t.Cleanup(srv.Close)
+	url := "ws" + strings.TrimPrefix(srv.URL, "http") + "/relay/tunnel"
+
+	sender, _ := dialIntercomAs(t, url, relayKey, "intercom-1")
+	listener, w := dialIntercomAs(t, url, relayKey, "intercom-2")
+	if k := w["kiosks"].([]any)[0].(map[string]any); k["babymonitor"] != nil {
+		t.Fatalf("before sending: %v", k)
+	}
+	if err := sender.c.WriteJSON(map[string]any{"type": "monitor", "on": true, "tls": true, "version": "1"}); err != nil {
+		t.Fatal(err)
+	}
+	monitor := 0
+	for monitor == 0 {
+		m := listener.control()
+		if m["type"] != "kiosks" {
+			continue
+		}
+		for _, k := range m["kiosks"].([]any) {
+			if k := k.(map[string]any); k["id"] == "intercom-1" && k["babymonitor"] != nil {
+				monitor = int(k["babymonitor"].(float64))
+			}
+		}
+	}
+
+	listener.send(tOpen, 1, net.JoinHostPort("127.0.0.1", strconv.Itoa(monitor)))
+	kind, sid, from := sender.nextFrame()
+	if kind != tOpen || sid%2 != 0 || from != "127.0.0.1 babymonitor" {
+		t.Fatalf("sender got frame %d, stream %d, from %q", kind, sid, from)
+	}
+	sender.send(tOpened, sid, "")
+	if kind, id, _ := listener.frame(); kind != tOpened || id != 1 {
+		t.Fatalf("listener got frame %d for stream %d", kind, id)
+	}
+
+	if err := sender.c.WriteJSON(map[string]any{"type": "monitor", "on": false}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		m := listener.control()
+		if m["type"] == "kiosks" && m["kiosks"].([]any)[0].(map[string]any)["babymonitor"] == nil {
+			break
+		}
+	}
+	if c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(monitor)), time.Second); err == nil {
+		c.Close()
+		t.Fatal("port M still open after stopping")
+	}
+}
+
+// The baby monitor of an intercom is announced as the plugin announces a kiosk's,
+// with relay=1, and its goodbye has ttl 0.
+func TestMonitorAnnouncement(t *testing.T) {
+	b := gateway.MonitorAnnouncement("intercom-1", "Kids' phone", "1", 2340, true, net.ParseIP("192.168.1.2"), 4500)
+	for _, want := range []string{"_intercom-bm", "bm-intercom-1", "name=Kids' phone", "tls=1", "relay=1"} {
+		if !strings.Contains(string(b), want) {
+			t.Fatalf("announcement without %q", want)
+		}
+	}
+}
+
+// nextFrame is frame, skipping the control messages before it, such as a new list.
+func (p *fakeIntercom) nextFrame() (byte, uint32, string) {
+	p.t.Helper()
+	for {
+		_ = p.c.SetReadDeadline(time.Now().Add(10 * time.Second))
+		kind, msg, err := p.c.ReadMessage()
+		if err != nil {
+			p.t.Fatal(err)
+		}
+		if kind != websocket.BinaryMessage || len(msg) < 5 || msg[0] == tAck && !p.acks {
+			continue
+		}
+		return msg[0], binary.BigEndian.Uint32(msg[1:5]), string(msg[5:])
+	}
+}
